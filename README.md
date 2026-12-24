@@ -73,9 +73,9 @@ Temperature colors are visual status cues, not hardware safety limits. The power
 - Use the actual GPU index reported by NVML in the multi-GPU selector, eliminating the unused Sample.index compiler warning.
 - The dashboard appearance, telemetry collection and Windows integration are unchanged.
 
-Version 0.1.0 was successfully built and run by the user on Windows 11 with an RTX 5060 Ti. Live telemetry matched nvidia-smi under idle and Ollama workloads; scaling, translucency, always-on-top, tray restore, direct executable launch and setting persistence were verified. Startup at sign-in was not tested.
+Version 0.1.0 was successfully built and run on Windows 11 with an RTX 5060 Ti. Live telemetry matched nvidia-smi under idle and Ollama workloads; scaling, translucency, always-on-top, tray restore, direct executable launch and setting persistence were verified. Startup at sign-in was not tested.
 
-The v0.1.1 source change was reviewed, but recompilation and runtime verification of this revision are pending. The creation environment does not have a Rust compiler or Windows NVIDIA hardware. No Cargo.lock or compiled executable is included.
+The v0.1.1 source change was reviewed, but recompilation and runtime verification of this revision are pending. `Cargo.lock` is included for reproducible dependency versions; no compiled executable is included.
 
 In particular, native translucency can depend on the Windows graphics/desktop compositor combination. The widget defaults to full opacity; the control attempts a standard Windows layered-window attribute and resets to 100% if the API reports an error. If a lower-opacity setting causes a black or unreadable surface, exit the widget and relaunch it with `--reset-appearance` (for instance, `cargo run --release -- --reset-appearance`).
 
