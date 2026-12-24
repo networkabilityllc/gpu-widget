@@ -1,0 +1,86 @@
+# NVIDIA GPU Widget
+
+A small, standalone Windows 10/11 desktop GPU monitor written in Rust using egui/eframe and nvml-wrapper.
+
+## What it displays
+
+- NVIDIA GPU name, driver version and CUDA driver compatibility version
+- GPU utilization percentage
+- Allocated VRAM percentage and used/total memory in MiB and GiB
+- GPU temperature in Celsius
+- Current power consumption and enforced power limit
+- Fan 0 speed as a percentage, when supported
+- Current performance state (P0–P15)
+- One-second telemetry polling on a separate thread
+
+This is a read-only monitoring application. It does not change fan speeds, power limits, clocks, GPU settings or drivers. It does not invoke nvidia-smi or PowerShell at runtime.
+
+## Build on Windows
+
+Prerequisites: a 64-bit Windows PC, the Rust stable MSVC toolchain, Microsoft C++ Build Tools (Desktop development with C++), and a current NVIDIA driver for live telemetry. The NVIDIA CUDA Toolkit is not required.
+
+Open PowerShell in the extracted project directory (the folder containing Cargo.toml), and run:
+
+```powershell
+cargo run --release
+```
+
+The first build downloads the Rust dependencies and may take several minutes. The executable is created in `target\release\gpu-widget.exe`.
+
+Debug build with a console for diagnostics:
+
+```powershell
+cargo run
+```
+
+Preview without NVIDIA hardware:
+
+```powershell
+cargo run --release -- --demo
+```
+
+Demo mode explicitly labels its simulated data. It never silently substitutes example data when the NVIDIA driver is missing.
+
+Run the included unit tests:
+
+```powershell
+cargo test
+```
+
+## Using the widget
+
+- Drag the header to reposition the window.
+- Select **SET** for appearance settings, GPU selection (when multiple GPUs are detected), and optional launch at sign-in.
+- Minimize with **–**; restore via the taskbar or the notification-area icon's **Show GPU widget** menu.
+- Exit with **×** or the notification-area menu.
+- Widget size, opacity, always-on-top mode and selected GPU are saved using eframe's local persistence; eframe also restores the window position.
+- The startup checkbox is off by default. It manages only this application's entry under the current user's Windows Run registry key. If you want startup, first move the executable to a permanent folder; reenabling the setting after moving it updates the path.
+- No administrative privileges are normally needed for GPU telemetry or the application's per-user startup setting.
+
+NVML metrics unsupported by a GPU or driver display as unavailable rather than zero. A disconnected driver triggers an automatic retry, and a failed or stale sample clears the displayed measurements.
+
+Temperature colors are visual status cues, not hardware safety limits. The power bar uses the driver's reported enforced limit when available; fan percentage is for fan 0 rather than an average of all fans. The displayed CUDA version describes driver compatibility, not the separately installed CUDA Toolkit version.
+
+## Source layout
+
+- `src/main.rs`: dashboard drawing, settings, application lifecycle.
+- `src/telemetry.rs`: NVIDIA driver loading, background telemetry polling, demo values, and unit tests.
+- `src/windows_integration.rs`: system tray, per-user launch at sign-in, and native window opacity.
+- `Cargo.toml`: direct dependencies and release build profile.
+
+## v0.1.1 changelog and validation status
+
+- Use the actual GPU index reported by NVML in the multi-GPU selector, eliminating the unused Sample.index compiler warning.
+- The dashboard appearance, telemetry collection and Windows integration are unchanged.
+
+Version 0.1.0 was successfully built and run by the user on Windows 11 with an RTX 5060 Ti. Live telemetry matched nvidia-smi under idle and Ollama workloads; scaling, translucency, always-on-top, tray restore, direct executable launch and setting persistence were verified. Startup at sign-in was not tested.
+
+The v0.1.1 source change was reviewed, but recompilation and runtime verification of this revision are pending. The creation environment does not have a Rust compiler or Windows NVIDIA hardware. No Cargo.lock or compiled executable is included.
+
+In particular, native translucency can depend on the Windows graphics/desktop compositor combination. The widget defaults to full opacity; the control attempts a standard Windows layered-window attribute and resets to 100% if the API reports an error. If a lower-opacity setting causes a black or unreadable surface, exit the widget and relaunch it with `--reset-appearance` (for instance, `cargo run --release -- --reset-appearance`).
+
+References for the libraries and relevant interfaces:
+
+- https://docs.rs/eframe/0.31.1/eframe/
+- https://docs.rs/nvml-wrapper/0.13.0/nvml_wrapper/
+- https://docs.rs/tray-icon/0.20.1/tray_icon/
