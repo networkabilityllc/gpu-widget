@@ -11,6 +11,7 @@ A small, standalone Windows 10/11 desktop GPU monitor written in Rust using egui
 - Current power consumption and enforced power limit
 - Fan 0 speed as a percentage, when supported
 - Current performance state (P0–P15)
+- A 60-second history graph of GPU and VRAM utilization
 - One-second telemetry polling on a separate thread
 
 This is a read-only monitoring application. It does not change fan speeds, power limits, clocks, GPU settings or drivers. It does not invoke nvidia-smi or PowerShell at runtime.
@@ -50,6 +51,7 @@ cargo test
 ## Using the widget
 
 - Drag the header to reposition the window.
+- Drag the grip in the bottom-right corner to resize from 85% to 300%. The aspect ratio is locked and the size is saved; **SET** has a slider for the same setting.
 - Select **SET** for appearance settings, GPU selection (when multiple GPUs are detected), and optional launch at sign-in.
 - Minimize with **–**; restore via the taskbar or the notification-area icon's **Show GPU widget** menu.
 - Exit with **×** or the notification-area menu.
@@ -59,7 +61,7 @@ cargo test
 
 NVML metrics unsupported by a GPU or driver display as unavailable rather than zero. A disconnected driver triggers an automatic retry, and a failed or stale sample clears the displayed measurements.
 
-Temperature colors are visual status cues, not hardware safety limits. The power bar uses the driver's reported enforced limit when available; fan percentage is for fan 0 rather than an average of all fans. The displayed CUDA version describes driver compatibility, not the separately installed CUDA Toolkit version.
+Temperature colors are visual status cues, not hardware safety limits. The VRAM bar turns amber at 90% and red at 97%, since models that do not fit in VRAM spill into slower system memory. The power bar uses the driver's reported enforced limit when available; fan percentage is for fan 0 rather than an average of all fans. The displayed CUDA version describes driver compatibility, not the separately installed CUDA Toolkit version.
 
 ## Source layout
 
@@ -67,6 +69,13 @@ Temperature colors are visual status cues, not hardware safety limits. The power
 - `src/telemetry.rs`: NVIDIA driver loading, background telemetry polling, demo values, and unit tests.
 - `src/windows_integration.rs`: system tray, per-user launch at sign-in, and native window opacity.
 - `Cargo.toml`: direct dependencies and release build profile.
+
+## Unreleased changes
+
+- Add a corner grip for resizing, and raise the maximum size from 175% to 300%.
+- Add a 60-second GPU and VRAM history graph. Missing samples appear as gaps.
+- Color the VRAM bar as memory fills.
+- Always show the newest sample, aged from when it was read. Previously an old sample could briefly appear as live after the window stopped redrawing.
 
 ## v0.1.1 changelog and validation status
 

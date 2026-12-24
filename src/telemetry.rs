@@ -1,10 +1,10 @@
 use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, Nvml};
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc::{self, Receiver, TrySendError},
-        Arc,
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
     },
     thread,
     time::{Duration, Instant},
@@ -132,18 +132,76 @@ fn read(nvml: &Nvml, index: u32) -> Result<Sample, String> {
     })
 }
 
+/// Time span covered by the history graph.
+pub const HISTORY: Duration = Duration::from_secs(60);
+
+/// One graph point; percentages are None when the metric was unavailable.
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub at: Instant,
+    pub gpu: Option<f64>,
+    pub memory: Option<f64>,
+}
+
+/// The newest telemetry, stamped when it was read rather than when it is drawn.
+#[derive(Clone, Default)]
+pub struct State {
+    selected: u32,
+    pub sample: Sample,
+    pub updated: Option<Instant>,
+    pub error: Option<String>,
+    pub history: VecDeque<Point>,
+}
+
+impl State {
+    fn publish(&mut self, requested: u32, at: Instant, result: Result<Sample, String>) {
+        if requested != self.selected {
+            return; // The user switched GPU while this one was being read.
+        }
+        match result {
+            Ok(sample) => {
+                self.history.push_back(Point {
+                    at,
+                    gpu: sample.gpu.map(f64::from),
+                    memory: sample.memory_percent(),
+                });
+                // Keep slightly more than is drawn so the line reaches the left edge.
+                while self.history.front().is_some_and(|p| {
+                    at.saturating_duration_since(p.at) > HISTORY + Duration::from_secs(2)
+                }) {
+                    self.history.pop_front();
+                }
+                self.sample = sample;
+                self.updated = Some(at);
+                self.error = None;
+            }
+            Err(error) => {
+                self.sample = Sample::default();
+                self.updated = None;
+                self.error = Some(error);
+            }
+        }
+    }
+
+    fn select(&mut self, index: u32) {
+        *self = Self { selected: index, ..Default::default() };
+    }
+}
+
 pub struct Monitor {
-    pub receiver: Receiver<Result<Sample, String>>,
-    index: Arc<AtomicU32>,
+    state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Monitor {
     pub fn start(index: u32, demo: bool, context: eframe::egui::Context) -> Self {
-        let index = Arc::new(AtomicU32::new(index));
+        let state = Arc::new(Mutex::new(State { selected: index, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, receiver) = mpsc::sync_channel(1);
-        let (selected, stopping) = (index.clone(), stop.clone());
+        let (shared, stopping) = (state.clone(), stop.clone());
         thread::spawn(move || {
             let mut nvml = None;
             let mut ticks = 0u32;
@@ -151,49 +209,46 @@ impl Monitor {
 
             while !stopping.load(Ordering::Relaxed) {
                 let start = Instant::now();
-                let result = if demo {
-                    Ok(Sample::demo(ticks))
+                let requested = lock(&shared).selected;
+                let mut result = None;
+                if demo {
+                    result = Some(Ok(Sample::demo(ticks)));
                 } else {
                     if nvml.is_none() && start >= retry_at {
                         match initialize() {
                             Ok(library) => nvml = Some(library),
                             Err(error) => {
                                 retry_at = start + Duration::from_secs(5);
-                                match tx.try_send(Err(error)) {
-                                    Ok(()) => context.request_repaint(),
-                                    Err(TrySendError::Disconnected(_)) => break,
-                                    Err(TrySendError::Full(_)) => {}
-                                }
+                                result = Some(Err(error));
                             }
                         }
                     }
                     if let Some(library) = &nvml {
-                        let result = read(library, selected.load(Ordering::Relaxed));
-                        if result.is_err() {
+                        let reading = read(library, requested);
+                        if reading.is_err() {
                             nvml = None;
                             retry_at = start + Duration::from_secs(3);
                         }
-                        result
-                    } else {
-                        ticks = ticks.wrapping_add(1);
-                        thread::sleep(Duration::from_millis(1000));
-                        continue;
+                        result = Some(reading);
                     }
-                };
-                match tx.try_send(result) {
-                    Ok(()) => context.request_repaint(),
-                    Err(TrySendError::Disconnected(_)) => break,
-                    Err(TrySendError::Full(_)) => {}
+                }
+                if let Some(result) = result {
+                    lock(&shared).publish(requested, Instant::now(), result);
+                    context.request_repaint();
                 }
                 ticks = ticks.wrapping_add(1);
                 thread::sleep(Duration::from_secs(1).saturating_sub(start.elapsed()));
             }
         });
-        Self { receiver, index, stop }
+        Self { state, stop }
+    }
+
+    pub fn snapshot(&self) -> State {
+        lock(&self.state).clone()
     }
 
     pub fn select(&self, index: u32) {
-        self.index.store(index, Ordering::Relaxed);
+        lock(&self.state).select(index);
     }
 }
 
@@ -217,6 +272,41 @@ mod tests {
         assert_eq!(Sample::default().memory_percent(), None);
         let sample = Sample { memory: Some((0, 0)), ..Default::default() };
         assert_eq!(sample.memory_percent(), None);
+    }
+
+    #[test]
+    fn newest_sample_wins_and_history_is_bounded() {
+        let start = Instant::now();
+        let mut state = State::default();
+        for second in 0..200 {
+            let sample = Sample { gpu: Some(second), ..Default::default() };
+            state.publish(0, start + Duration::from_secs(second.into()), Ok(sample));
+        }
+        assert_eq!(state.sample.gpu, Some(199));
+        assert_eq!(state.updated, Some(start + Duration::from_secs(199)));
+        assert_eq!(state.history.len(), 63);
+    }
+
+    #[test]
+    fn reading_from_previously_selected_gpu_is_discarded() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.publish(0, now, Ok(Sample::demo(0)));
+        state.select(1);
+        state.publish(0, now, Ok(Sample::demo(1)));
+        assert!(state.updated.is_none() && state.history.is_empty());
+        state.publish(1, now, Ok(Sample::demo(2)));
+        assert_eq!(state.history.len(), 1);
+    }
+
+    #[test]
+    fn error_clears_measurements_but_keeps_history() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.publish(0, now, Ok(Sample::demo(0)));
+        state.publish(0, now, Err("lost".into()));
+        assert!(state.updated.is_none() && state.sample.gpu.is_none());
+        assert_eq!(state.history.len(), 1);
     }
 
     #[test]

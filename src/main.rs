@@ -9,12 +9,14 @@ mod windows_integration;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
-use telemetry::{Monitor, Sample};
+use std::time::{Duration, Instant};
+use telemetry::{Monitor, Point, Sample, State, HISTORY};
 use windows_integration::{Tray, TrayAction};
 
 const TITLE: &str = "NVIDIA GPU Widget";
-const BASE: Vec2 = Vec2::new(350.0, 338.0);
+const BASE: Vec2 = Vec2::new(350.0, 412.0);
+const MIN_SCALE: f32 = 0.85;
+const MAX_SCALE: f32 = 3.0;
 const BG: Color32 = Color32::from_rgb(16, 19, 24);
 const CARD: Color32 = Color32::from_rgb(29, 34, 41);
 const TRACK: Color32 = Color32::from_rgb(48, 55, 65);
@@ -23,6 +25,7 @@ const MUTED: Color32 = Color32::from_rgb(158, 170, 184);
 const GREEN: Color32 = Color32::from_rgb(145, 211, 75);
 const AMBER: Color32 = Color32::from_rgb(233, 180, 76);
 const RED: Color32 = Color32::from_rgb(248, 115, 106);
+const BLUE: Color32 = Color32::from_rgb(96, 165, 250);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,9 +45,9 @@ impl Default for Settings {
 struct Widget {
     settings: Settings,
     monitor: Monitor,
-    sample: Sample,
-    updated: Option<Instant>,
-    error: Option<String>,
+    state: State,
+    /// Pointer offset from the window corner while the resize grip is dragged.
+    grip: Option<Vec2>,
     notice: Option<String>,
     settings_open: bool,
     startup: bool,
@@ -67,37 +70,20 @@ impl Widget {
         if !settings.scale.is_finite() {
             settings.scale = 1.0;
         }
-        settings.scale = settings.scale.clamp(0.85, 1.75);
+        settings.scale = settings.scale.clamp(MIN_SCALE, MAX_SCALE);
         settings.opacity = settings.opacity.clamp(45, 100);
         let monitor = Monitor::start(settings.gpu, demo, cc.egui_ctx.clone());
         Self {
-            settings, monitor, sample: Sample::default(), updated: None,
-            error: None, notice: None, settings_open: false,
+            settings, monitor, state: State::default(), grip: None,
+            notice: None, settings_open: false,
             startup: windows_integration::startup_enabled(),
             demo, tray: None, tray_attempted: false,
             applied_opacity: None, applied_top: None,
         }
     }
 
-    fn poll(&mut self) {
-        while let Ok(result) = self.monitor.receiver.try_recv() {
-            match result {
-                Ok(sample) => {
-                    self.updated = Some(Instant::now());
-                    self.error = None;
-                    self.sample = sample;
-                }
-                Err(error) => {
-                    self.updated = None;
-                    self.error = Some(error);
-                    self.sample = Sample::default();
-                }
-            }
-        }
-    }
-
     fn live(&self) -> bool {
-        self.updated.is_some_and(|t| t.elapsed().as_secs() < 5)
+        self.state.updated.is_some_and(|t| t.elapsed().as_secs() < 5)
     }
 
     fn dashboard(&mut self, ui: &mut egui::Ui) {
@@ -123,13 +109,13 @@ impl Widget {
 
         p.fill([15.0, 16.0, 13.0, 13.0], GREEN, 3.0);
         p.text(36.0, 22.5, "NVIDIA GPU", 11.0, MUTED, Align2::LEFT_CENTER);
-        let name = if self.sample.name.is_empty() { "GPU monitor" }
-            else { self.sample.name.strip_prefix("NVIDIA ").unwrap_or(&self.sample.name) };
+        let name = if self.state.sample.name.is_empty() { "GPU monitor" }
+            else { self.state.sample.name.strip_prefix("NVIDIA ").unwrap_or(&self.state.sample.name) };
         p.text(15.0, 42.0, &shorten(name, 32), 18.0, TEXT, Align2::LEFT_CENTER);
         let details = if self.demo {
             "Simulated telemetry • preview mode".to_owned()
         } else {
-            match (&self.sample.driver, &self.sample.cuda) {
+            match (&self.state.sample.driver, &self.state.sample.cuda) {
                 (Some(driver), Some(cuda)) => format!("Driver {driver}  •  CUDA {cuda}"),
                 (Some(driver), None) => format!("Driver {driver}"),
                 _ => "NVIDIA Management Library".to_owned(),
@@ -140,16 +126,18 @@ impl Widget {
 
         let blank = Sample::default();
         let live = self.live();
-        let sample = if live { &self.sample } else { &blank };
+        let sample = if live { &self.state.sample } else { &blank };
         let gpu = sample.gpu.map(f64::from);
-        p.meter(15.0, 90.0, "GPU utilization", gpu, 0);
+        p.meter(15.0, 90.0, "GPU utilization", gpu, 0, GREEN);
 
         let memory = sample.memory_percent();
-        p.meter(15.0, 141.0, "VRAM utilization", memory, 1);
+        p.meter(15.0, 141.0, "VRAM utilization", memory, 1, memory_color(memory));
         let memory_text = sample.memory
             .map(|(used, total)| format!("{} / {} MiB  •  {:.2} / {:.2} GiB", used / 1_048_576, total / 1_048_576, bytes_to_gib(used), bytes_to_gib(total)))
             .unwrap_or_else(|| "Memory data unavailable".to_owned());
         p.text(15.0, 174.0, &memory_text, 11.0, MUTED, Align2::LEFT_CENTER);
+
+        p.history([15.0, 189.0, 320.0, 66.0], &self.state.history);
 
         let temperature = sample.temperature.map(|n| format!("{n}°C")).unwrap_or("—".into());
         let thermal_color = match sample.temperature {
@@ -165,27 +153,57 @@ impl Widget {
             (Some(w), Some(l)) if l > 0.0 => Some(w / l),
             _ => None,
         };
-        p.stat([15.0, 189.0, 156.0, 67.0], "TEMPERATURE", &temperature, thermal_color, None);
-        p.stat([179.0, 189.0, 156.0, 67.0], "POWER DRAW", &power, TEXT, Some(&power_subtitle));
-        p.bar([190.0, 250.0, 134.0, 3.0], power_fraction, AMBER);
+        p.stat([15.0, 263.0, 156.0, 67.0], "TEMPERATURE", &temperature, thermal_color, None);
+        p.stat([179.0, 263.0, 156.0, 67.0], "POWER DRAW", &power, TEXT, Some(&power_subtitle));
+        p.bar([190.0, 324.0, 134.0, 3.0], power_fraction, AMBER);
 
         let fan = sample.fan.map(|n| format!("{n}%")).unwrap_or("—".into());
-        p.stat([15.0, 264.0, 156.0, 47.0], "FAN SPEED", &fan, TEXT, None);
-        p.stat([179.0, 264.0, 156.0, 47.0], "PERFORMANCE STATE",
+        p.stat([15.0, 338.0, 156.0, 47.0], "FAN SPEED", &fan, TEXT, None);
+        p.stat([179.0, 338.0, 156.0, 47.0], "PERFORMANCE STATE",
             sample.pstate.as_deref().unwrap_or("—"), TEXT, None);
 
         let (color, state) = if self.demo { (AMBER, "Demo") }
-            else if !live && self.error.is_some() { (RED, "NVML unavailable") }
-            else if !live && self.updated.is_some() { (AMBER, "Telemetry stale") }
+            else if !live && self.state.error.is_some() { (RED, "NVML unavailable") }
+            else if !live && self.state.updated.is_some() { (AMBER, "Telemetry stale") }
             else if !live { (MUTED, "Connecting") }
             else if sample.gpu.is_none() && sample.memory.is_none() { (AMBER, "Limited telemetry") }
             else { (GREEN, "Live") };
-        p.fill([15.0, 323.0, 7.0, 7.0], color, 3.0);
-        p.text(28.0, 326.5, state, 10.5, color, Align2::LEFT_CENTER);
-        p.text(335.0, 326.5, "1 s refresh", 10.5, MUTED, Align2::RIGHT_CENTER);
-        if let Some(error) = &self.error {
-            ui.interact(p.rect([12.0, 313.0, 230.0, 25.0]),
+        p.fill([15.0, 397.0, 7.0, 7.0], color, 3.0);
+        p.text(28.0, 400.5, state, 10.5, color, Align2::LEFT_CENTER);
+        p.text(326.0, 400.5, "1 s refresh", 10.5, MUTED, Align2::RIGHT_CENTER);
+        if let Some(error) = &self.state.error {
+            ui.interact(p.rect([12.0, 387.0, 230.0, 25.0]),
                 ui.id().with("error_tooltip"), Sense::hover()).on_hover_text(error.as_str());
+        }
+        self.resize_grip(ui, &p);
+    }
+
+    /// Resize from the bottom-right corner with the aspect ratio locked. The
+    /// result is the same saved scale that the settings slider controls.
+    fn resize_grip(&mut self, ui: &mut egui::Ui, p: &Panel) {
+        let response = ui.interact(p.rect([BASE.x - 20.0, BASE.y - 20.0, 20.0, 20.0]),
+            ui.id().with("resize_grip"), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        let color = if response.hovered() || response.dragged() { TEXT } else { MUTED };
+        for inset in [6.0, 10.0, 14.0] {
+            p.painter.line_segment([p.pos(BASE.x - inset, BASE.y - 3.0),
+                p.pos(BASE.x - 3.0, BASE.y - inset)], egui::Stroke::new(p.scale, color));
+        }
+        if !response.dragged() {
+            self.grip = None;
+            return;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        // The window's top-left corner stays put, so pointer positions remain
+        // comparable from one resize to the next.
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let pointer = pointer.to_vec2();
+            let offset = *self.grip.get_or_insert(BASE * self.settings.scale - pointer);
+            let scale = scale_for(pointer + offset);
+            if (scale - self.settings.scale).abs() > 0.001 {
+                self.settings.scale = scale;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(BASE * scale));
+            }
         }
     }
 
@@ -214,23 +232,22 @@ impl Widget {
                 }
             }
             ui.label("Widget size");
-            if ui.add(egui::Slider::new(&mut self.settings.scale, 0.85..=1.75)
+            if ui.add(egui::Slider::new(&mut self.settings.scale, MIN_SCALE..=MAX_SCALE)
                 .step_by(0.05).custom_formatter(|n, _| format!("{:.0}%", n * 100.0))).changed() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(BASE * self.settings.scale));
             }
             ui.label("Window opacity");
             ui.add(egui::Slider::new(&mut self.settings.opacity, 45..=100).suffix("%"));
 
-            let count = self.sample.count;
+            let count = self.state.sample.count;
             if count > 1 && !self.demo {
                 egui::ComboBox::from_label("GPU")
-                    .selected_text(format!("GPU {}", self.sample.index))
+                    .selected_text(format!("GPU {}", self.state.sample.index))
                     .show_ui(ui, |ui| {
                         for index in 0..count {
                             if ui.selectable_value(&mut self.settings.gpu, index, format!("GPU {index}")).changed() {
                                 self.monitor.select(index);
-                                self.sample = Sample::default();
-                                self.updated = None;
+                                self.state = State::default();
                             }
                         }
                     });
@@ -245,7 +262,7 @@ impl Widget {
             if let Some(message) = &self.notice {
                 ui.colored_label(AMBER, message);
             }
-            if let Some(message) = &self.error {
+            if let Some(message) = &self.state.error {
                 ui.colored_label(RED, message);
             } else {
                 ui.small(if self.demo { "Preview mode. No GPU is being queried." }
@@ -266,7 +283,7 @@ impl eframe::App for Widget {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(BASE * self.settings.scale));
         }
-        self.poll();
+        self.state = self.monitor.snapshot();
         if let Some(tray) = &self.tray {
             while let Ok(action) = tray.receiver.try_recv() {
                 match action {
@@ -317,6 +334,20 @@ fn bytes_to_gib(bytes: u64) -> f64 {
     bytes as f64 / 1_073_741_824.0
 }
 
+/// Scale whose window best matches the requested size at the fixed aspect ratio.
+fn scale_for(size: Vec2) -> f32 {
+    (size.dot(BASE) / BASE.length_sq()).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// Models that no longer fit in VRAM spill into much slower system memory.
+fn memory_color(percent: Option<f64>) -> Color32 {
+    match percent {
+        Some(p) if p >= 97.0 => RED,
+        Some(p) if p >= 90.0 => AMBER,
+        _ => GREEN,
+    }
+}
+
 fn shorten(text: &str, count: usize) -> String {
     if text.chars().count() > count {
         format!("{}…", text.chars().take(count - 1).collect::<String>())
@@ -364,18 +395,55 @@ impl Panel {
         }
     }
 
-    fn meter(&self, x: f32, y: f32, label: &str, value: Option<f64>, decimals: usize) {
+    fn meter(&self, x: f32, y: f32, label: &str, value: Option<f64>, decimals: usize, fill: Color32) {
         self.text(x, y, label, 13.0, TEXT, Align2::LEFT_CENTER);
-        let color = if value.is_some() { GREEN } else { MUTED };
+        let color = if value.is_some() { fill } else { MUTED };
         let percentage = value.map(|v| format!("{v:.decimals$}%")).unwrap_or("—".into());
         self.text(x + 320.0, y, &percentage, 22.0, color, Align2::RIGHT_CENTER);
         self.fill([x, y + 16.0, 320.0, 8.0], TRACK, 3.0);
         if let Some(v) = value {
             let w = (v / 100.0).clamp(0.0, 1.0) as f32 * 320.0;
             if w > 0.0 {
-                self.fill([x, y + 16.0, w, 8.0], GREEN, 3.0);
+                self.fill([x, y + 16.0, w, 8.0], fill, 3.0);
             }
         }
+    }
+
+    fn history(&self, bounds: [f32; 4], points: &std::collections::VecDeque<Point>) {
+        let [x, y, w, h] = bounds;
+        self.fill(bounds, CARD, 7.0);
+        self.text(x + 11.0, y + 10.0, "LAST 60 SECONDS", 9.0, MUTED, Align2::LEFT_CENTER);
+        self.text(x + w - 48.0, y + 10.0, "GPU", 9.0, GREEN, Align2::RIGHT_CENTER);
+        self.text(x + w - 11.0, y + 10.0, "VRAM", 9.0, BLUE, Align2::RIGHT_CENTER);
+
+        let (left, top, width, height) = (x + 11.0, y + 21.0, w - 22.0, h - 29.0);
+        for fraction in [0.0, 0.5, 1.0] {
+            let line = y + 21.0 + height * fraction;
+            self.painter.line_segment([self.pos(left, line), self.pos(left + width, line)],
+                egui::Stroke::new(0.5 * self.scale, TRACK));
+        }
+        // Allow half a stroke outside the plot so lines at 0% and 100% stay whole.
+        let painter = self.painter.with_clip_rect(
+            self.rect([left, top - 1.0, width, height + 2.0]));
+        let now = Instant::now();
+        let plot = |value: fn(&Point) -> Option<f64>, color: Color32| {
+            for (a, b) in points.iter().zip(points.iter().skip(1)) {
+                // Leave a gap where samples are missing instead of inventing data.
+                if b.at.saturating_duration_since(a.at) > Duration::from_millis(2500) {
+                    continue;
+                }
+                let at = |p: &Point| value(p).map(|v| {
+                    let age = now.saturating_duration_since(p.at).as_secs_f32() / HISTORY.as_secs_f32();
+                    self.pos(left + width * (1.0 - age),
+                        top + height * (1.0 - (v / 100.0).clamp(0.0, 1.0) as f32))
+                });
+                if let (Some(from), Some(to)) = (at(a), at(b)) {
+                    painter.line_segment([from, to], egui::Stroke::new(1.5 * self.scale, color));
+                }
+            }
+        };
+        plot(|p| p.memory, BLUE);
+        plot(|p| p.gpu, GREEN);
     }
 
     fn stat(&self, bounds: [f32; 4], label: &str, value: &str, color: Color32, sub: Option<&str>) {
@@ -428,6 +496,76 @@ mod tests {
     #[test]
     fn bytes_convert_to_gib() {
         assert_eq!(bytes_to_gib(1_073_741_824 * 16), 16.0);
+    }
+
+    /// Runs one dashboard frame and applies any resize to the simulated window.
+    fn frame(ctx: &egui::Context, widget: &mut Widget, size: &mut Vec2, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new())
+                .show(ctx, |ui| widget.dashboard(ui));
+        });
+        for command in &output.viewport_output[&egui::ViewportId::ROOT].commands {
+            if let egui::ViewportCommand::InnerSize(new) = command {
+                *size = *new;
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_grip_resizes_with_locked_aspect_ratio() {
+        let ctx = egui::Context::default();
+        let mut widget = Widget {
+            settings: Settings::default(), monitor: Monitor::start(0, true, ctx.clone()),
+            state: State::default(), grip: None, notice: None, settings_open: false,
+            startup: false, demo: true, tray: None, tray_attempted: true,
+            applied_opacity: None, applied_top: None,
+        };
+        let mut size = BASE;
+        let start = (BASE - Vec2::splat(8.0)).to_pos2();
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(start)]);
+        frame(&ctx, &mut widget, &mut size, vec![press(start, true)]);
+        assert_eq!(size, BASE, "pressing the grip must not make the window jump");
+
+        // Moves beyond the current window edge, as when dragging outwards.
+        for step in 1..=10 {
+            let pos = start + BASE * 0.05 * step as f32;
+            frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(pos)]);
+        }
+        assert!((size - BASE * 1.5).length() < 1.0, "{size:?}");
+        assert!((widget.settings.scale - 1.5).abs() < 0.005);
+
+        // Sideways only: the height must follow the width.
+        let wide = start + BASE * 0.5 + Vec2::new(100.0, 0.0);
+        frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(wide)]);
+        assert!(size.y > BASE.y * 1.5 && (size.x / size.y - BASE.x / BASE.y).abs() < 0.001);
+
+        frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(Pos2::ZERO)]);
+        assert_eq!(size, BASE * MIN_SCALE);
+        frame(&ctx, &mut widget, &mut size, vec![press(Pos2::ZERO, false)]);
+        frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(wide)]);
+        assert_eq!(size, BASE * MIN_SCALE, "resizing must stop on release");
+    }
+
+    #[test]
+    fn resizing_keeps_scale_in_range() {
+        assert!((scale_for(BASE * 1.4) - 1.4).abs() < 0.001);
+        assert_eq!(scale_for(Vec2::ZERO), MIN_SCALE);
+        assert_eq!(scale_for(BASE * 10.0), MAX_SCALE);
+    }
+
+    #[test]
+    fn memory_color_warns_as_vram_fills() {
+        assert_eq!(memory_color(Some(89.9)), GREEN);
+        assert_eq!(memory_color(Some(90.0)), AMBER);
+        assert_eq!(memory_color(Some(97.0)), RED);
     }
 
     #[test]
