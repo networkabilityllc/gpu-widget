@@ -3,11 +3,14 @@
 #[cfg(not(windows))]
 compile_error!("This application targets Windows 10/11 (64-bit).");
 
+#[cfg(windows)]
+mod processes;
 mod telemetry;
 #[cfg(windows)]
 mod windows_integration;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use processes::{Processes, Top, Usage, TOP};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use telemetry::{Monitor, Point, Sample, State, HISTORY};
@@ -24,6 +27,7 @@ const TEXT: Color32 = Color32::from_rgb(242, 245, 247);
 const MUTED: Color32 = Color32::from_rgb(158, 170, 184);
 const GREEN: Color32 = Color32::from_rgb(145, 211, 75);
 const AMBER: Color32 = Color32::from_rgb(233, 180, 76);
+const YELLOW: Color32 = Color32::from_rgb(250, 219, 60);
 const RED: Color32 = Color32::from_rgb(248, 115, 106);
 const BLUE: Color32 = Color32::from_rgb(96, 165, 250);
 
@@ -45,6 +49,7 @@ impl Default for Settings {
 struct Widget {
     settings: Settings,
     monitor: Monitor,
+    processes: Processes,
     state: State,
     /// Pointer offset from the window corner while the resize grip is dragged.
     grip: Option<Vec2>,
@@ -73,8 +78,9 @@ impl Widget {
         settings.scale = settings.scale.clamp(MIN_SCALE, MAX_SCALE);
         settings.opacity = settings.opacity.clamp(45, 100);
         let monitor = Monitor::start(settings.gpu, demo, cc.egui_ctx.clone());
+        let processes = Processes::start(demo, cc.egui_ctx.clone());
         Self {
-            settings, monitor, state: State::default(), grip: None,
+            settings, monitor, processes, state: State::default(), grip: None,
             notice: None, settings_open: false,
             startup: windows_integration::startup_enabled(),
             demo, tray: None, tray_attempted: false,
@@ -140,12 +146,7 @@ impl Widget {
         p.history([15.0, 189.0, 320.0, 66.0], &self.state.history);
 
         let temperature = sample.temperature.map(|n| format!("{n}°C")).unwrap_or("—".into());
-        let thermal_color = match sample.temperature {
-            Some(t) if t >= 85 => RED,
-            Some(t) if t >= 75 => AMBER,
-            Some(_) => GREEN,
-            None => MUTED,
-        };
+        let thermal_color = temperature_color(sample.temperature, sample.temperature_limit);
         let power = sample.power.map(|w| format!("{w:.0} W")).unwrap_or("—".into());
         let power_subtitle = sample.power_limit
             .map(|w| format!("Limit {w:.0} W")).unwrap_or("Limit unavailable".into());
@@ -175,7 +176,34 @@ impl Widget {
             ui.interact(p.rect([12.0, 387.0, 230.0, 25.0]),
                 ui.id().with("error_tooltip"), Sense::hover()).on_hover_text(error.as_str());
         }
+        self.top_users(ui, &p, 90.0, "TOP GPU USERS", GREEN, |top| &top.gpu, |v| format!("{v:.1}%"));
+        self.top_users(ui, &p, 141.0, "TOP VRAM USERS", BLUE, |top| &top.memory, format_memory);
         self.resize_grip(ui, &p);
+    }
+
+    /// Info icon beside a meter, listing the programs that use the most of it.
+    #[allow(clippy::too_many_arguments)]
+    fn top_users(&self, ui: &mut egui::Ui, p: &Panel, y: f32, title: &str, color: Color32,
+        list: fn(&Top) -> &[Usage], format: fn(f64) -> String) {
+        let response = ui.interact(p.rect([315.0, y - 12.0, 24.0, 24.0]),
+            ui.id().with(title), Sense::hover());
+        let hovered = response.hovered();
+        p.info_icon(327.0, y, if hovered { TEXT } else { MUTED });
+        if !hovered {
+            return;
+        }
+        let top = self.processes.top(self.state.sample.bus);
+        // Shown at once, and kept up while the pointer moves within the icon.
+        egui::show_tooltip_for(ui.ctx(), response.layer_id, response.id.with("panel"),
+            &response.rect, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                match top {
+                    Some(Ok(top)) => p.usage_list(ui, title, color, list(&top), format),
+                    Some(Err(error)) => p.row(ui, &error, "", 10.0, RED),
+                    None if self.state.sample.bus.is_none() => p.row(ui, "GPU not available", "", 10.0, MUTED),
+                    None => p.row(ui, "Measuring…", "", 10.0, MUTED),
+                }
+            });
     }
 
     /// Resize from the bottom-right corner with the aspect ratio locked. The
@@ -334,9 +362,26 @@ fn bytes_to_gib(bytes: u64) -> f64 {
     bytes as f64 / 1_073_741_824.0
 }
 
+fn format_memory(bytes: f64) -> String {
+    let mib = bytes / 1_048_576.0;
+    if mib >= 1024.0 { format!("{:.2} GiB", mib / 1024.0) } else { format!("{mib:.0} MiB") }
+}
+
 /// Scale whose window best matches the requested size at the fixed aspect ratio.
 fn scale_for(size: Vec2) -> f32 {
     (size.dot(BASE) / BASE.length_sq()).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// Yellow within 10 degrees of the GPU's maximum operating temperature, and
+/// red from there on. Assumes 85 when the GPU does not report a maximum.
+fn temperature_color(temperature: Option<u32>, limit: Option<u32>) -> Color32 {
+    let limit = limit.unwrap_or(85);
+    match temperature {
+        Some(t) if t >= limit => RED,
+        Some(t) if t + 10 >= limit => YELLOW,
+        Some(_) => GREEN,
+        None => MUTED,
+    }
 }
 
 /// Models that no longer fit in VRAM spill into much slower system memory.
@@ -399,7 +444,8 @@ impl Panel {
         self.text(x, y, label, 13.0, TEXT, Align2::LEFT_CENTER);
         let color = if value.is_some() { fill } else { MUTED };
         let percentage = value.map(|v| format!("{v:.decimals$}%")).unwrap_or("—".into());
-        self.text(x + 320.0, y, &percentage, 22.0, color, Align2::RIGHT_CENTER);
+        // Leaves room for the info icon at the end of the row.
+        self.text(x + 296.0, y, &percentage, 22.0, color, Align2::RIGHT_CENTER);
         self.fill([x, y + 16.0, 320.0, 8.0], TRACK, 3.0);
         if let Some(v) = value {
             let w = (v / 100.0).clamp(0.0, 1.0) as f32 * 320.0;
@@ -458,6 +504,39 @@ impl Panel {
         }
     }
 
+    fn info_icon(&self, x: f32, y: f32, color: Color32) {
+        let center = self.pos(x, y);
+        self.painter.circle_stroke(center, 7.0 * self.scale, egui::Stroke::new(1.5 * self.scale, color));
+        self.painter.circle_filled(self.pos(x, y - 3.2), 1.2 * self.scale, color);
+        // A lowercase "i" with serifs.
+        for bar in [[x - 1.0, y - 1.0, 2.0, 5.0], [x - 2.0, y - 1.0, 2.0, 1.1], [x - 2.2, y + 3.0, 4.4, 1.1]] {
+            self.fill(bar, color, 0.0);
+        }
+    }
+
+    fn row(&self, ui: &mut egui::Ui, left: &str, right: &str, size: f32, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(230.0, 15.0) * self.scale, Sense::hover());
+        let font = FontId::proportional(size * self.scale);
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, left, font.clone(), color);
+        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, right, font, color);
+    }
+
+    fn usage_list(&self, ui: &mut egui::Ui, title: &str, color: Color32, list: &[Usage],
+        format: fn(f64) -> String) {
+        self.row(ui, title, "", 9.0, color);
+        for usage in list {
+            let mut name = shorten(&usage.name, 24);
+            if usage.processes > 1 {
+                name += &format!(" ({})", usage.processes);
+            }
+            self.row(ui, &name, &format(usage.value), 11.0, TEXT);
+        }
+        // Keep the panel the same height as the number of active programs changes.
+        for index in list.len()..TOP {
+            self.row(ui, if index == 0 { "No activity" } else { "" }, "", 11.0, MUTED);
+        }
+    }
+
     fn button(&self, ui: &mut egui::Ui, bounds: [f32; 4], label: &str, tooltip: &str) -> bool {
         let area = self.rect(bounds);
         let response = ui.interact(area, ui.id().with(label), Sense::click());
@@ -498,8 +577,18 @@ mod tests {
         assert_eq!(bytes_to_gib(1_073_741_824 * 16), 16.0);
     }
 
+    fn demo_widget(ctx: &egui::Context) -> Widget {
+        Widget {
+            settings: Settings::default(), monitor: Monitor::start(0, true, ctx.clone()),
+            processes: Processes::start(true, ctx.clone()),
+            state: State::default(), grip: None, notice: None, settings_open: false,
+            startup: false, demo: true, tray: None, tray_attempted: true,
+            applied_opacity: None, applied_top: None,
+        }
+    }
+
     /// Runs one dashboard frame and applies any resize to the simulated window.
-    fn frame(ctx: &egui::Context, widget: &mut Widget, size: &mut Vec2, events: Vec<egui::Event>) {
+    fn frame(ctx: &egui::Context, widget: &mut Widget, size: &mut Vec2, events: Vec<egui::Event>) -> String {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
             events,
@@ -514,17 +603,40 @@ mod tests {
                 *size = *new;
             }
         }
+        output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(format!("{}\n", text.galley.text())),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn hovering_each_info_icon_lists_its_own_top_users() {
+        let ctx = egui::Context::default();
+        let mut widget = demo_widget(&ctx);
+        let mut size = BASE;
+        let mut hover = |pos| {
+            // egui measures a new tooltip for one frame before painting it.
+            frame(&ctx, &mut widget, &mut size, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, &mut widget, &mut size, vec![]);
+            frame(&ctx, &mut widget, &mut size, vec![])
+        };
+        let gpu = hover(Pos2::new(327.0, 90.0));
+        for expected in ["TOP GPU USERS", "example-browser (6)", "71.0%"] {
+            assert!(gpu.contains(expected), "missing {expected} in {gpu}");
+        }
+        assert!(!gpu.contains("TOP VRAM USERS"));
+        let memory = hover(Pos2::new(327.0, 141.0));
+        for expected in ["TOP VRAM USERS", "example-browser (6)", "9.00 GiB", "640 MiB"] {
+            assert!(memory.contains(expected), "missing {expected} in {memory}");
+        }
+        assert!(!memory.contains("TOP GPU USERS"));
+        assert!(!hover(Pos2::new(100.0, 200.0)).contains("USERS"));
     }
 
     #[test]
     fn dragging_grip_resizes_with_locked_aspect_ratio() {
         let ctx = egui::Context::default();
-        let mut widget = Widget {
-            settings: Settings::default(), monitor: Monitor::start(0, true, ctx.clone()),
-            state: State::default(), grip: None, notice: None, settings_open: false,
-            startup: false, demo: true, tray: None, tray_attempted: true,
-            applied_opacity: None, applied_top: None,
-        };
+        let mut widget = demo_widget(&ctx);
         let mut size = BASE;
         let start = (BASE - Vec2::splat(8.0)).to_pos2();
         let press = |pos, pressed| egui::Event::PointerButton {
@@ -559,6 +671,16 @@ mod tests {
         assert!((scale_for(BASE * 1.4) - 1.4).abs() < 0.001);
         assert_eq!(scale_for(Vec2::ZERO), MIN_SCALE);
         assert_eq!(scale_for(BASE * 10.0), MAX_SCALE);
+    }
+
+    #[test]
+    fn temperature_color_follows_the_gpu_limit() {
+        for (temperature, color) in [(76, GREEN), (77, YELLOW), (86, YELLOW), (87, RED), (95, RED)] {
+            assert_eq!(temperature_color(Some(temperature), Some(87)), color, "{temperature}");
+        }
+        assert_eq!(temperature_color(Some(75), None), YELLOW);
+        assert_eq!(temperature_color(Some(85), None), RED);
+        assert_eq!(temperature_color(None, Some(87)), MUTED);
     }
 
     #[test]

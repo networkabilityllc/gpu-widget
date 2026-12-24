@@ -1,4 +1,4 @@
-use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, Nvml};
+use nvml_wrapper::{enum_wrappers::device::{TemperatureSensor, TemperatureThreshold}, Nvml};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -14,12 +14,16 @@ use std::{
 pub struct Sample {
     pub index: u32,
     pub count: u32,
+    /// PCI bus number, used to find the same GPU in Windows.
+    pub bus: Option<u32>,
     pub name: String,
     pub driver: Option<String>,
     pub cuda: Option<String>,
     pub gpu: Option<u32>,
     pub memory: Option<(u64, u64)>,
     pub temperature: Option<u32>,
+    /// Maximum operating temperature reported for this GPU.
+    pub temperature_limit: Option<u32>,
     pub power: Option<f64>,
     pub power_limit: Option<f64>,
     pub fan: Option<u32>,
@@ -39,13 +43,15 @@ impl Sample {
         Self {
             index: 0,
             count: 1,
+            bus: None,
             name: "GeForce RTX 5060 Ti".to_owned(),
             driver: Some("demo".to_owned()),
             cuda: None,
             gpu: Some(gpu),
             memory: Some((3206 * 1024 * 1024 + u64::from(gpu) * 120 * 1024 * 1024,
                          16311 * 1024 * 1024)),
-            temperature: Some(38 + gpu / 3),
+            temperature: Some(38 + gpu / 2),
+            temperature_limit: Some(87),
             power: Some(28.0 + f64::from(gpu) * 1.45),
             power_limit: Some(180.0),
             fan: Some(gpu / 2),
@@ -117,12 +123,15 @@ fn read(nvml: &Nvml, index: u32) -> Result<Sample, String> {
     Ok(Sample {
         index,
         count,
+        bus: device.pci_info().ok().map(|pci| pci.bus),
         name,
         driver: nvml.sys_driver_version().ok(),
         cuda,
         gpu: device.utilization_rates().ok().map(|u| u.gpu),
         memory,
         temperature: device.temperature(TemperatureSensor::Gpu).ok(),
+        temperature_limit: device.temperature_threshold(TemperatureThreshold::GpuMax).ok()
+            .filter(|limit| *limit > 0),
         power: device.power_usage().ok().map(|mw| f64::from(mw) / 1000.0),
         power_limit: device.enforced_power_limit().ok()
             .or_else(|| device.power_management_limit().ok())

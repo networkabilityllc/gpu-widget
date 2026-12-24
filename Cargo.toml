@@ -14,7 +14,10 @@ raw-window-handle = "0.6"
 tray-icon = "=0.20.1"
 winreg = "0.52"
 windows-sys = { version = "0.59", features = [
+    "Wdk_Graphics_Direct3D",
     "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Performance",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

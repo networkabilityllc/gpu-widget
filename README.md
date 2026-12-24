@@ -12,6 +12,7 @@ A small, standalone Windows 10/11 desktop GPU monitor written in Rust using egui
 - Fan 0 speed as a percentage, when supported
 - Current performance state (P0–P15)
 - A 60-second history graph of GPU and VRAM utilization
+- The five programs using the most GPU time and VRAM, on hover
 - One-second telemetry polling on a separate thread
 
 This is a read-only monitoring application. It does not change fan speeds, power limits, clocks, GPU settings or drivers. It does not invoke nvidia-smi or PowerShell at runtime.
@@ -51,6 +52,7 @@ cargo test
 ## Using the widget
 
 - Drag the header to reposition the window.
+- Hover over the **i** icon beside GPU or VRAM utilization to see its top five users. Processes of the same program are grouped, with their number in brackets. The data comes from Windows performance counters and is only sampled while a panel is open. VRAM is each program's local usage, which can be much lower than Task Manager's "Dedicated GPU memory" because that figure counts shared memory more than once. Driver and system memory is not listed, so the programs do not add up to the total.
 - Drag the grip in the bottom-right corner to resize from 85% to 300%. The aspect ratio is locked and the size is saved; **SET** has a slider for the same setting.
 - Select **SET** for appearance settings, GPU selection (when multiple GPUs are detected), and optional launch at sign-in.
 - Minimize with **–**; restore via the taskbar or the notification-area icon's **Show GPU widget** menu.
@@ -61,12 +63,13 @@ cargo test
 
 NVML metrics unsupported by a GPU or driver display as unavailable rather than zero. A disconnected driver triggers an automatic retry, and a failed or stale sample clears the displayed measurements.
 
-Temperature colors are visual status cues, not hardware safety limits. The VRAM bar turns amber at 90% and red at 97%, since models that do not fit in VRAM spill into slower system memory. The power bar uses the driver's reported enforced limit when available; fan percentage is for fan 0 rather than an average of all fans. The displayed CUDA version describes driver compatibility, not the separately installed CUDA Toolkit version.
+The temperature turns yellow within 10°C of the maximum operating temperature reported by the GPU, and red at or above it (85°C is assumed if none is reported). These colors are visual cues, not hardware protection. The VRAM bar turns amber at 90% and red at 97%, since models that do not fit in VRAM spill into slower system memory. The power bar uses the driver's reported enforced limit when available; fan percentage is for fan 0 rather than an average of all fans. The displayed CUDA version describes driver compatibility, not the separately installed CUDA Toolkit version.
 
 ## Source layout
 
 - `src/main.rs`: dashboard drawing, settings, application lifecycle.
 - `src/telemetry.rs`: NVIDIA driver loading, background telemetry polling, demo values, and unit tests.
+- `src/processes.rs`: per-process GPU and VRAM use from Windows performance counters.
 - `src/windows_integration.rs`: system tray, per-user launch at sign-in, and native window opacity.
 - `Cargo.toml`: direct dependencies and release build profile.
 
@@ -75,6 +78,8 @@ Temperature colors are visual status cues, not hardware safety limits. The VRAM 
 - Add a corner grip for resizing, and raise the maximum size from 175% to 300%.
 - Add a 60-second GPU and VRAM history graph. Missing samples appear as gaps.
 - Color the VRAM bar as memory fills.
+- Base the temperature colors on the GPU's own maximum operating temperature instead of fixed values.
+- Add info icons that list the top five GPU and VRAM users.
 - Always show the newest sample, aged from when it was read. Previously an old sample could briefly appear as live after the window stopped redrawing.
 
 ## v0.1.1 changelog and validation status
