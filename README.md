@@ -29,6 +29,14 @@ cargo run --release
 
 The first build downloads the Rust dependencies and may take several minutes. The executable is created in `target\release\gpu-widget.exe`.
 
+To build an executable to share with others, run this instead:
+
+```powershell
+.\build-release.ps1
+```
+
+A normal build embeds source paths that include your Windows username. The script replaces them, checks the result, and puts the executable in `target\dist\release\gpu-widget.exe`.
+
 Debug build with a console for diagnostics:
 
 ```powershell
@@ -71,6 +79,9 @@ The temperature turns yellow within 10°C of the maximum operating temperature r
 - `src/telemetry.rs`: NVIDIA driver loading, background telemetry polling, demo values, and unit tests.
 - `src/processes.rs`: per-process GPU and VRAM use from Windows performance counters.
 - `src/windows_integration.rs`: system tray, per-user launch at sign-in, and native window opacity.
+- `src/app_icon.rs`: loads the shared icon for the window and system tray.
+- `gpu-widget-clean.ico`: application icon, embedded in the executable by `build.rs`.
+- `build-release.ps1`: builds an executable without personal paths.
 - `Cargo.toml`: direct dependencies and release build profile.
 
 ## Unreleased changes
@@ -80,6 +91,8 @@ The temperature turns yellow within 10°C of the maximum operating temperature r
 - Color the VRAM bar as memory fills.
 - Base the temperature colors on the GPU's own maximum operating temperature instead of fixed values.
 - Add info icons that list the top five GPU and VRAM users.
+- Add an application icon for the executable, window and system tray.
+- Add a script that builds an executable without personal paths.
 - Always show the newest sample, aged from when it was read. Previously an old sample could briefly appear as live after the window stopped redrawing.
 
 ## v0.1.1 changelog and validation status
@@ -89,7 +102,7 @@ The temperature turns yellow within 10°C of the maximum operating temperature r
 
 Version 0.1.0 was successfully built and run on Windows 11 with an RTX 5060 Ti. Live telemetry matched nvidia-smi under idle and Ollama workloads; scaling, translucency, always-on-top, tray restore, direct executable launch and setting persistence were verified. Startup at sign-in was not tested.
 
-The v0.1.1 source change was reviewed, but recompilation and runtime verification of this revision are pending. `Cargo.lock` is included for reproducible dependency versions; no compiled executable is included.
+Version 0.1.1 and the unreleased changes above have since been built and run on the same system, with live telemetry again matching nvidia-smi. `Cargo.lock` is included for reproducible dependency versions; no compiled executable is included.
 
 In particular, native translucency can depend on the Windows graphics/desktop compositor combination. The widget defaults to full opacity; the control attempts a standard Windows layered-window attribute and resets to 100% if the API reports an error. If a lower-opacity setting causes a black or unreadable surface, exit the widget and relaunch it with `--reset-appearance` (for instance, `cargo run --release -- --reset-appearance`).
 
