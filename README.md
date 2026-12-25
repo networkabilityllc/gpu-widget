@@ -84,7 +84,7 @@ The temperature turns yellow within 10°C of the maximum operating temperature r
 - `build-release.ps1`: builds an executable without personal paths.
 - `Cargo.toml`: direct dependencies and release build profile.
 
-## Unreleased changes
+## v0.2.1 changelog
 
 - Add a corner grip for resizing, and raise the maximum size from 175% to 300%.
 - Add a 60-second GPU and VRAM history graph. Missing samples appear as gaps.
@@ -102,7 +102,7 @@ The temperature turns yellow within 10°C of the maximum operating temperature r
 
 Version 0.1.0 was successfully built and run on Windows 11 with an RTX 5060 Ti. Live telemetry matched nvidia-smi under idle and Ollama workloads; scaling, translucency, always-on-top, tray restore, direct executable launch and setting persistence were verified. Startup at sign-in was not tested.
 
-Version 0.1.1 and the unreleased changes above have since been built and run on the same system, with live telemetry again matching nvidia-smi. `Cargo.lock` is included for reproducible dependency versions; no compiled executable is included.
+Version 0.1.1 and the 0.2.1 changes above have since been built and run on the same system, with live telemetry again matching nvidia-smi. `Cargo.lock` is included for reproducible dependency versions; no compiled executable is included.
 
 In particular, native translucency can depend on the Windows graphics/desktop compositor combination. The widget defaults to full opacity; the control attempts a standard Windows layered-window attribute and resets to 100% if the API reports an error. If a lower-opacity setting causes a black or unreadable surface, exit the widget and relaunch it with `--reset-appearance` (for instance, `cargo run --release -- --reset-appearance`).
 
@@ -111,3 +111,9 @@ References for the libraries and relevant interfaces:
 - https://docs.rs/eframe/0.31.1/eframe/
 - https://docs.rs/nvml-wrapper/0.13.0/nvml_wrapper/
 - https://docs.rs/tray-icon/0.20.1/tray_icon/
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+Version 0.2.1 includes a custom icon, covered by the same license.
