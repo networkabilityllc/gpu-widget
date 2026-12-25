@@ -6,6 +6,7 @@ compile_error!("This application targets Windows 10/11 (64-bit).");
 #[cfg(windows)]
 mod processes;
 mod telemetry;
+mod app_icon;
 #[cfg(windows)]
 mod windows_integration;
 
@@ -553,9 +554,19 @@ impl Panel {
 fn main() -> eframe::Result<()> {
     let demo = std::env::args().any(|arg| arg == "--demo");
     let reset = std::env::args().any(|arg| arg == "--reset-appearance");
+    let icon = app_icon::load().expect("Failed to load application icon");
+    let (width, height) = icon.dimensions();
+
+    let icon_data = egui::IconData {
+        rgba: icon.into_raw(),
+        width,
+        height,
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
+            .with_icon(icon_data)
             .with_inner_size(BASE)
             .with_decorations(false)
             .with_resizable(false),

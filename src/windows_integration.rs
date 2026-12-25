@@ -100,22 +100,16 @@ impl Tray {
         let show_id = show.id().clone();
         let exit_id = exit.id().clone();
 
-        // A small original monitor icon, generated from pixels.
-        let mut pixels = vec![0u8; 32 * 32 * 4];
-        for y in 0..32usize {
-            for x in 0..32usize {
-                let i = (y * 32 + x) * 4;
-                let active = (5..27).contains(&x) && (5..25).contains(&y);
-                let bar = ((8..12).contains(&x) && (17..22).contains(&y))
-                    || ((14..18).contains(&x) && (13..22).contains(&y))
-                    || ((20..24).contains(&x) && (9..22).contains(&y));
-                let rgba = if bar { [145, 211, 75, 255] }
-                    else if active { [31, 37, 44, 255] }
-                    else { [0, 0, 0, 0] };
-                pixels[i..i+4].copy_from_slice(&rgba);
-            }
-        }
-        let icon = Icon::from_rgba(pixels, 32, 32).map_err(|e| e.to_string())?;
+        // Load the shared application icon embedded at compile time.
+        let image = crate::app_icon::load()?;
+        let image = image::imageops::resize(
+            &image,
+            32,
+            32,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let icon = Icon::from_rgba(image.into_raw(), 32, 32)
+            .map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
             .with_tooltip("NVIDIA GPU Widget")
             .with_menu(Box::new(menu))
